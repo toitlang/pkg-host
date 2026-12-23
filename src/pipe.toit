@@ -584,6 +584,8 @@ fork_ use-path stdin stdout stderr command arguments -> List
   return result
 
 windows-escape_ path/string -> string:
+  // Without quotes the argument would disappear from the command line.
+  if path == "": return "\"\""
   if (path.index-of " ") < 0
       and (path.index-of "\t") < 0
       and (path.index-of "\"") < 0:

@@ -105,6 +105,9 @@ main:
 // Tests a private method in pipe.toit.
 test-windows-escaping:
   expect-equals "foo" (windows-escape_ "foo")
+
+  // An empty argument must not disappear.
+  expect-equals "\"\"" (windows-escape_ "")
   // Arguments with spaces are surrounded with quotes.
   // Note that in Toit syntax, quadruple quotes are really a triple quoted
   // string that starts and ends with quotes.  Your syntax colorer may not
