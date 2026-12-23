@@ -614,6 +614,33 @@ windows-escape_ path/string -> string:
   accumulator.write-byte '"'  // Final double quote.
   return accumulator.bytes.to-string
 
+/**
+Forks a program that uses the given $pipe as its stdin or stdout, depending on
+  the direction of the $pipe.
+
+Returns the child process.
+Closes both ends of the $pipe if the program can't be started.
+*/
+fork-with-pipe_ pipe/OpenPipe_ arguments --environment/Map? -> any:
+  child-end := pipe.fd_
+  is-stdin := pipe.input_ == PARENT-TO-CHILD_
+  child-process := null
+  try:
+    fork-data := fork_
+        true
+        is-stdin ? child-end : PIPE-INHERITED
+        is-stdin ? PIPE-INHERITED : child-end
+        PIPE-INHERITED
+        arguments[0]
+        arguments
+        --environment=environment
+    child-process = fork-data[3]
+  finally:
+    if not child-process:
+      pipe.close
+      file.close_ child-end
+  return child-process
+
 /// Variant of $(to arguments).
 to --environment/Map?=null command/string arg1/string -> Stream:
   return to --environment=environment [command, arg1]
@@ -646,9 +673,7 @@ to --environment/Map?=null arguments -> Stream:
   if arguments is string:
     arguments = [arguments]
   pipe-ends := OpenPipe true --child-process-name=arguments[0]  // @no-warn
-  stdin := pipe-ends.fd_
-  pipes := fork_ --environment=environment true stdin PIPE-INHERITED PIPE-INHERITED arguments[0] arguments
-  pipe-ends.pid = pipes[3]
+  pipe-ends.pid = fork-with-pipe_ pipe-ends arguments --environment=environment
   return pipe-ends
 
 /// Variant of $(from arguments).
@@ -684,9 +709,7 @@ from --environment/Map?=null arguments -> Stream:
   if arguments is string:
     arguments = [arguments]
   pipe-ends := OpenPipe false --child-process-name=arguments[0]  // @no-warn
-  stdout := pipe-ends.fd_
-  pipes := fork_ --environment=environment true PIPE-INHERITED stdout PIPE-INHERITED arguments[0] arguments
-  pipe-ends.pid = pipes[3]
+  pipe-ends.pid = fork-with-pipe_ pipe-ends arguments --environment=environment
   return pipe-ends
 
 /// Variant of $(backticks arguments).
@@ -718,15 +741,17 @@ backticks --environment/Map?=null arguments -> string:
   if arguments is string:
     arguments = [arguments]
   pipe-ends := OpenPipe false  // @no-warn
-  stdout := pipe-ends.fd_
-  pipes := fork_ --environment=environment true PIPE-INHERITED stdout PIPE-INHERITED arguments[0] arguments
-  child-process := pipes[3]
-  pipe-ends.in.buffer-all
-  output := pipe-ends.in.read-string (pipe-ends.in.buffered-size)
+  child-process := fork-with-pipe_ pipe-ends arguments --environment=environment
+  output/string? := null
   try:
-    check-exit_ child-process arguments[0]
+    pipe-ends.in.buffer-all
+    output = pipe-ends.in.read-string (pipe-ends.in.buffered-size)
   finally:
-    catch: pipe-ends.close
+    pipe-ends.close
+    // Without the output, for example because of a timeout, nobody is going to
+    // wait for the child.
+    if not output: dont-wait-for_ child-process
+  check-exit_ child-process arguments[0]
   return output
 
 /**
