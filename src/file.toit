@@ -379,8 +379,14 @@ If $dereference is true, then symbolic links are followed.
 
 If $recursive is true, then directories are copied recursively. If $recursive is
   false, then $source must be a file.
+
+A directory can't be copied into itself.
 */
 copy --source/string --target/string --dereference/bool=false --recursive/bool=false -> none:
+  if recursive and is-directory source --follow-links=dereference and is-inside_ target source:
+    // The copy would contain itself, and thus never end.
+    throw "Cannot copy directory '$source' into itself: '$target'"
+
   // A queue for pending recursive copies.
   queue := Deque
 
@@ -428,6 +434,21 @@ copy --source/string --target/string --dereference/bool=false --recursive/bool=f
       if target-permissions != -1:
         // Make the directory read-only again.
         chmod new-target target-permissions
+
+/**
+Returns whether $path is inside the given existing $directory.
+
+The $path doesn't need to exist, but its location (dirname) must.
+*/
+is-inside_ path/string directory/string -> bool:
+  real-directory := realpath directory
+  if not real-directory: return false
+  if not real-directory.ends-with SEPARATOR: real-directory += SEPARATOR
+  real-path := realpath path
+  if real-path: return real-path.starts-with real-directory
+  real-parent := realpath (dirname_ path)
+  if not real-parent: return false
+  return "$real-parent$SEPARATOR".starts-with real-directory
 
 SPECIAL-WINDOWS-PERMISSIONS_ ::= WINDOWS-FILE-ATTRIBUTE-READONLY | WINDOWS-FILE-ATTRIBUTE-HIDDEN
 
