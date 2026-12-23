@@ -119,7 +119,9 @@ mkdir --recursive/bool path/string mode/int=0x1ff -> none:
     part := parts[it]
     built-path += "$part"
     if part != "" and not file.is-directory built-path:
-      mkdir built-path mode
+      // Another program may create the same directory at the same time.
+      catch --unwind=(: not file.is-directory built-path):
+        mkdir built-path mode
     built-path += "/"
 
 /**
