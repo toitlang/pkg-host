@@ -133,9 +133,17 @@ class OpenFile_
   close-writer_ -> none:
     close
 
+  /**
+  Closes the file.
+
+  Does nothing if the file is already closed. Closing $in or $out also closes
+    the file.
+  */
   close -> none:
-    close_ fd_
+    fd := fd_
+    if not fd: return
     fd_ = null
+    close_ fd
 
   is-a-terminal -> bool:
     return false
