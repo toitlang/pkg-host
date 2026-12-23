@@ -37,6 +37,13 @@ main:
   expect (not byte-array)
   open-file.close
 
+  // Files in '/proc' and '/sys' don't have the size that the system reports.
+  ["/proc/self/status", "/sys/kernel/mm/transparent_hugepage/enabled"].do: | path/string |
+    if file.is-file path:
+      content := file.read-contents path
+      expect content.size > 0
+      expect-equals '\n' content.last
+
   test-contents := "This is the contents of the tæst file"
 
   tmpdir := mkdtemp "/tmp/toit_file_test_"

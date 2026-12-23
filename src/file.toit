@@ -158,12 +158,16 @@ On small devices with a flash filesystem, simply gets a view
 */
 read-contents file-name/string -> ByteArray:
   length := size file-name
-  if length == 0: return #[]
   file := Stream.for-read file-name
   try:
     reader := file.in
+    if length == 0:
+      // Files in '/proc' have a size of 0, but still have content.
+      reader.buffer-all
+      return reader.read-bytes reader.buffered-size
     byte-array := reader.read
-    if not byte-array: throw "CHANGED_SIZE"
+    // Files in '/sys' have a size of 4096, no matter how short their content is.
+    if not byte-array: return #[]
     if byte-array.size == length: return byte-array
     proxy := create-off-heap-byte-array length
     for pos := 0; pos < length; null:
@@ -171,7 +175,7 @@ read-contents file-name/string -> ByteArray:
       pos += byte-array.size
       if pos == length: return proxy
       byte-array = reader.read
-      if not byte-array: throw "CHANGED_SIZE"
+      if not byte-array: return proxy.copy 0 pos
     return proxy
   finally:
     file.close
