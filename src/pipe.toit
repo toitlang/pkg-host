@@ -107,7 +107,8 @@ class OpenPipe_ implements Stream:
   input_ /int := UNKNOWN-DIRECTION_
   write-mutex_/monitor.Mutex ::= monitor.Mutex
 
-  fd_/any  // Other end of descriptor, for child process.
+  // Other end of descriptor, for child process. Null once a child has taken it over.
+  fd_/any := ?
   in_ /OpenPipeReader_? := null
   out_ /OpenPipeWriter_? := null
 
@@ -473,6 +474,12 @@ Attaches the given $stdin, $stdout, $stderr streams to the corresponding
   streams of the child process. If a stream is null, then it is inherited.
   Use $(Stream.constructor --parent-to-child) or $(Stream.constructor --child-to-parent)
   to create a fresh pipe.
+The child process takes over the given streams. Files are closed in this process
+  when the program has started. For pipes, this process keeps its own end. A
+  stream can thus only be given to one child process.
+Files can't be given to a child process on Windows.
+The standard streams of this process can only be used for the same stream of the
+  child process.
 Alternatively, a pipe can be created using the $create-stdin,
   $create-stdout, and $create-stderr flags. In this case use $Process.stdin,
   $Process.stdout, and $Process.stderr to access the streams.
@@ -538,6 +545,12 @@ fork_ use-path stdin stdout stderr command arguments -> List
     throw "INVALID_ARGUMENT"
   if sdk-system.platform == sdk-system.PLATFORM-WINDOWS:
     arguments = arguments.map: windows-escape_ it
+  streams := [stdin, stdout, stderr, file-descriptor-3, file-descriptor-4]
+  stdin = descriptor-for-child_ stdin 0
+  stdout = descriptor-for-child_ stdout 1
+  stderr = descriptor-for-child_ stderr 2
+  fd-3 := file-descriptor-3 ? (unused-descriptor_ file-descriptor-3) : -1
+  fd-4 := file-descriptor-4 ? (unused-descriptor_ file-descriptor-4) : -1
   result := List 4
   flat-environment := environment ? (Array_ environment.size * 2) : null
   index := 0
@@ -557,8 +570,6 @@ fork_ use-path stdin stdout stderr command arguments -> List
       pipe := OpenPipe false  // @no-warn
       result[2] = pipe
       stderr = pipe.fd_
-    fd-3 := file-descriptor-3 ? file-descriptor-3.fd_ : -1
-    fd-4 := file-descriptor-4 ? file-descriptor-4.fd_ : -1
     result[3] = fork_ process-resource-group_ use-path stdin stdout stderr fd-3 fd-4 command (Array_.ensure arguments) flat-environment
   if exception:
     // If an exception is thrown we end up here.  If the fork succeeded then
@@ -581,7 +592,45 @@ fork_ use-path stdin stdout stderr command arguments -> List
       if command.size > 0 and command[0] != '/':
         clarification = use-path ? " using \$PATH" : " not using path"
       throw "Error trying to run '$command'$clarification: $exception"
+  // Starting the program closed the descriptors that were given to the child.
+  // Their numbers can now belong to something else, so forget them.
+  streams.do: if not standard-pipes_.contains it: forget-descriptor_ it
+  result[..3].do: forget-descriptor_ it
   return result
+
+forget-descriptor_ stream -> none:
+  if stream is file.OpenFile_:
+    (stream as file.OpenFile_).fd_ = null
+  else if stream is OpenPipe_:
+    (stream as OpenPipe_).fd_ = null
+
+/**
+Returns the descriptor that must be given to the fork primitive, so that the
+  child process uses $stream as its standard stream number $fd.
+The $stream can also already be a descriptor.
+*/
+descriptor-for-child_ stream fd/int -> any:
+  if stream is not Stream: return stream
+  if identical stream standard-pipes_[fd]: return PIPE-INHERITED
+  // The descriptor is closed when the program starts. This process still needs its
+  // standard streams.
+  if standard-pipes_.contains stream: throw "INVALID_ARGUMENT"
+  if stream is file.OpenFile_ and sdk-system.platform == sdk-system.PLATFORM-WINDOWS:
+    // The handles of files aren't inherited.
+    throw "UNSUPPORTED"
+  descriptor := unused-descriptor_ stream
+  // Pipes that this process got when it was started have no end for a child.
+  if descriptor == PIPE-INHERITED: throw "INVALID_ARGUMENT"
+  return descriptor
+
+/**
+Returns the descriptor of the given $stream.
+Throws if the file is closed, or if a child process already uses the stream.
+*/
+unused-descriptor_ stream/Stream -> any:
+  descriptor := stream.fd_
+  if descriptor == null: throw "ALREADY_CLOSED"
+  return descriptor
 
 windows-escape_ path/string -> string:
   if (path.index-of " ") < 0
