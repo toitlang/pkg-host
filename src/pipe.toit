@@ -107,7 +107,8 @@ class OpenPipe_ implements Stream:
   input_ /int := UNKNOWN-DIRECTION_
   write-mutex_/monitor.Mutex ::= monitor.Mutex
 
-  fd_/any  // Other end of descriptor, for child process.
+  // Other end of descriptor, for child process. Null once it was given to a child.
+  fd_/any := ?
   in_ /OpenPipeReader_? := null
   out_ /OpenPipeWriter_? := null
 
@@ -473,6 +474,13 @@ Attaches the given $stdin, $stdout, $stderr streams to the corresponding
   streams of the child process. If a stream is null, then it is inherited.
   Use $(Stream.constructor --parent-to-child) or $(Stream.constructor --child-to-parent)
   to create a fresh pipe.
+The same stream can be used for more than one of the child's streams.
+Files stay open in this process, and must be closed as usual. They can be given to
+  more than one child process.
+For pipes, this process keeps its own end. The other end is closed in this process
+  when the program has started. A pipe can thus only be given to one child process.
+The standard streams of this process stay open. For example, use '--stderr=pipe.stdout'
+  to redirect the errors of the child process to the standard output of this process.
 Alternatively, a pipe can be created using the $create-stdin,
   $create-stdout, and $create-stderr flags. In this case use $Process.stdin,
   $Process.stdout, and $Process.stderr to access the streams.
@@ -538,6 +546,12 @@ fork_ use-path stdin stdout stderr command arguments -> List
     throw "INVALID_ARGUMENT"
   if sdk-system.platform == sdk-system.PLATFORM-WINDOWS:
     arguments = arguments.map: windows-escape_ it
+  streams := [stdin, stdout, stderr, file-descriptor-3, file-descriptor-4]
+  stdin = descriptor-for-child_ stdin 0
+  stdout = descriptor-for-child_ stdout 1
+  stderr = descriptor-for-child_ stderr 2
+  fd-3 := file-descriptor-3 ? (descriptor-for-child_ file-descriptor-3 3) : PIPE-INHERITED
+  fd-4 := file-descriptor-4 ? (descriptor-for-child_ file-descriptor-4 4) : PIPE-INHERITED
   result := List 4
   flat-environment := environment ? (Array_ environment.size * 2) : null
   index := 0
@@ -557,8 +571,6 @@ fork_ use-path stdin stdout stderr command arguments -> List
       pipe := OpenPipe false  // @no-warn
       result[2] = pipe
       stderr = pipe.fd_
-    fd-3 := file-descriptor-3 ? file-descriptor-3.fd_ : -1
-    fd-4 := file-descriptor-4 ? file-descriptor-4.fd_ : -1
     result[3] = fork_ process-resource-group_ use-path stdin stdout stderr fd-3 fd-4 command (Array_.ensure arguments) flat-environment
   if exception:
     // If an exception is thrown we end up here.  If the fork succeeded then
@@ -581,7 +593,47 @@ fork_ use-path stdin stdout stderr command arguments -> List
       if command.size > 0 and command[0] != '/':
         clarification = use-path ? " using \$PATH" : " not using path"
       throw "Error trying to run '$command'$clarification: $exception"
+  // The child has its own copies now. As long as this process has the child's end of a
+  // pipe open, too, the other end never sees that the child closed it.
+  close-child-ends_ (streams + result[..3])
   return result
+
+/**
+Closes the ends of pipes that were given to a child process.
+Files and the standard streams of this process stay open.
+Descriptors that were given directly, and not as a $Stream, are closed.
+*/
+close-child-ends_ streams/List -> none:
+  descriptors := {}
+  streams.do: | stream |
+    if stream is OpenPipe_:
+      pipe := stream as OpenPipe_
+      // Pipes that this process got when it was started have no end for a child.
+      if pipe.fd_ != null and pipe.fd_ != PIPE-INHERITED:
+        descriptors.add pipe.fd_
+        pipe.fd_ = null
+    else if stream is int and stream >= 0:
+      descriptors.add stream
+  descriptors.do: file.close_ it
+
+/**
+Returns the descriptor that must be given to the fork primitive, so that the
+  child process uses $stream as its descriptor number $fd.
+The $stream can also already be a descriptor.
+Throws if the $stream is closed, or if it is a pipe that was already given to a
+  child process.
+*/
+descriptor-for-child_ stream fd/int -> any:
+  if stream is not Stream: return stream
+  if fd < standard-pipes_.size and identical stream standard-pipes_[fd]: return PIPE-INHERITED
+  descriptor := (stream as Stream).fd_
+  if descriptor == null: throw "ALREADY_CLOSED"
+  if descriptor == PIPE-INHERITED:
+    // A pipe that this process got when it was started. It has only one end.
+    pipe := stream as OpenPipe_
+    if not pipe.state_: throw "ALREADY_CLOSED"
+    return pipe.resource_
+  return descriptor
 
 windows-escape_ path/string -> string:
   if (path.index-of " ") < 0
@@ -646,8 +698,7 @@ to --environment/Map?=null arguments -> Stream:
   if arguments is string:
     arguments = [arguments]
   pipe-ends := OpenPipe true --child-process-name=arguments[0]  // @no-warn
-  stdin := pipe-ends.fd_
-  pipes := fork_ --environment=environment true stdin PIPE-INHERITED PIPE-INHERITED arguments[0] arguments
+  pipes := fork_ --environment=environment true pipe-ends PIPE-INHERITED PIPE-INHERITED arguments[0] arguments
   pipe-ends.pid = pipes[3]
   return pipe-ends
 
@@ -684,8 +735,7 @@ from --environment/Map?=null arguments -> Stream:
   if arguments is string:
     arguments = [arguments]
   pipe-ends := OpenPipe false --child-process-name=arguments[0]  // @no-warn
-  stdout := pipe-ends.fd_
-  pipes := fork_ --environment=environment true PIPE-INHERITED stdout PIPE-INHERITED arguments[0] arguments
+  pipes := fork_ --environment=environment true PIPE-INHERITED pipe-ends PIPE-INHERITED arguments[0] arguments
   pipe-ends.pid = pipes[3]
   return pipe-ends
 
@@ -718,8 +768,7 @@ backticks --environment/Map?=null arguments -> string:
   if arguments is string:
     arguments = [arguments]
   pipe-ends := OpenPipe false  // @no-warn
-  stdout := pipe-ends.fd_
-  pipes := fork_ --environment=environment true PIPE-INHERITED stdout PIPE-INHERITED arguments[0] arguments
+  pipes := fork_ --environment=environment true PIPE-INHERITED pipe-ends PIPE-INHERITED arguments[0] arguments
   child-process := pipes[3]
   pipe-ends.in.buffer-all
   output := pipe-ends.in.read-string (pipe-ends.in.buffered-size)
@@ -854,7 +903,7 @@ is-a-tty_ resource:
   #primitive.pipe.is-a-tty
 
 fork_ group use-path stdin stdout stderr fd-3 fd-4 command arguments environment:
-  #primitive.pipe.fork2
+  #primitive.pipe.fork3
 
 fd-to-pipe_ resource-group fd:
   #primitive.pipe.fd-to-pipe
