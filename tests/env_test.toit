@@ -42,3 +42,18 @@ main args:
       (pipe.backticks shell + ["$toit-exe run -- tests/echo.toit \$USER"]).trim
     user-fd := pipe.from --environment={"USER": null} toit-exe "tests/echo.toit" "\$USER"
     expect-equals "" user-fd.in.read.to-string.trim
+
+  // Each variant of 'run-program' must hand the environment to the child.
+  environment := {"EXIT_CODE": 7}
+  if platform == PLATFORM-WINDOWS:
+    expect-equals 7 (pipe.run-program --environment=environment "cmd" "/C" "exit %EXIT_CODE%")
+  else:
+    script := "exit \${EXIT_CODE:-1}"
+    expect-equals 7 (pipe.run-program --environment=environment "sh" "-c" script)
+    expect-equals 7 (pipe.run-program --environment=environment "sh" "-c" script "a")
+    expect-equals 7 (pipe.run-program --environment=environment "sh" "-c" script "a" "b")
+    // The variant with a single argument needs a program that is a script.
+    with-tmp-dir: | dir/string |
+      path := "$dir/script.sh"
+      file.write-contents script --path=path
+      expect-equals 7 (pipe.run-program --environment=environment "sh" path)

@@ -767,19 +767,19 @@ system --environment/Map?=null command -> int?:
 
 /// Variant of $(run-program arguments).
 run-program --environment/Map?=null command/string arg1/string -> int?:
-  return run-program [command, arg1]
+  return run-program --environment=environment [command, arg1]
 
 /// Variant of $(run-program arguments).
 run-program --environment/Map?=null command/string arg1/string arg2/string -> int?:
-  return run-program [command, arg1, arg2]
+  return run-program --environment=environment [command, arg1, arg2]
 
 /// Variant of $(run-program arguments).
 run-program --environment/Map?=null command/string arg1/string arg2/string arg3/string -> int?:
-  return run-program [command, arg1, arg2, arg3]
+  return run-program --environment=environment [command, arg1, arg2, arg3]
 
 /// Variant of $(run-program arguments).
 run-program --environment/Map?=null command/string arg1/string arg2/string arg3/string arg4/string -> int?:
-  return run-program [command, arg1, arg2, arg3, arg4]
+  return run-program --environment=environment [command, arg1, arg2, arg3, arg4]
 
 /**
 Forks a program, and returns the exit status.
