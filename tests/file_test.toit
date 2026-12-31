@@ -37,6 +37,13 @@ main:
   expect (not byte-array)
   open-file.close
 
+  // Files in '/proc' and '/sys' don't have the size that the system reports.
+  ["/proc/self/status", "/sys/kernel/mm/transparent_hugepage/enabled"].do: | path/string |
+    if file.is-file path:
+      content := file.read-contents path
+      expect content.size > 0
+      expect-equals '\n' content.last
+
   // Closing a file again is harmless, no matter which part was closed first.
   open-file = file.Stream.for-read nul-device
   open-file.in.close
