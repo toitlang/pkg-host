@@ -17,6 +17,7 @@ with-tmp-dir [block]:
 
 main:
   test-recursive
+  test-into-itself
   test-permissions
   test-symlinks
 
@@ -52,6 +53,25 @@ test-recursive:
     file.copy --source="subdir3" --target="subdir4" --recursive
     expect-equals content (file.read-contents "subdir4/file.txt")
     expect-equals other-content (file.read-contents "subdir4/nested-subdir/other.txt")
+
+test-into-itself:
+  with-tmp-dir: | tmp-dir |
+    directory.chdir tmp-dir
+    directory.mkdir --recursive "dir/existing"
+    file.write-contents --path="dir/file.txt" "foobar"
+
+    ["dir/new", "dir/existing", "$tmp-dir/dir/new", "dir/existing/../new"].do: | target/string |
+      expect-throws: file.copy --source="dir" --target=target --recursive
+      expect-throws: file.copy --source="$tmp-dir/dir" --target=target --recursive
+    expect-not (file.is-directory "dir/new")
+    expect-not (file.is-file "dir/existing/file.txt")
+
+    // A common prefix of the names doesn't matter.
+    file.copy --source="dir" --target="dir2" --recursive
+    expect (file.is-file "dir2/file.txt")
+    // Copying out of the directory is fine as well.
+    file.copy --source="dir2/existing" --target="existing" --recursive
+    expect (file.is-directory "existing")
 
 test-permissions:
   file-permission0/int := ?
