@@ -198,8 +198,11 @@ class OpenPipe_ implements Stream:
     // read that is in progress in another task aborts and returns null,
     // instead of hitting 'ALREADY_CLOSED' in the read primitive.
     state_ = null
-    state.dispose
-    close-resource_ resource_
+    // Disposing the state would throw in a canceled task. The descriptor would
+    // stay open, and closing the pipe again wouldn't do anything.
+    critical-do --no-respect-deadline:
+      state.dispose
+      close-resource_ resource_
     if input_ == PARENT-TO-CHILD_:
       check-exit_ pid child-process-name_
 
@@ -721,13 +724,18 @@ backticks --environment/Map?=null arguments -> string:
   stdout := pipe-ends.fd_
   pipes := fork_ --environment=environment true PIPE-INHERITED stdout PIPE-INHERITED arguments[0] arguments
   child-process := pipes[3]
-  pipe-ends.in.buffer-all
-  output := pipe-ends.in.read-string (pipe-ends.in.buffered-size)
+  has-output := false
   try:
+    pipe-ends.in.buffer-all
+    output := pipe-ends.in.read-string (pipe-ends.in.buffered-size)
+    has-output = true
     check-exit_ child-process arguments[0]
+    return output
   finally:
-    catch: pipe-ends.close
-  return output
+    // Reading can be interrupted by a timeout or a cancelation. Nobody waits
+    // for the child process in that case.
+    if not has-output: dont-wait-for_ child-process
+    pipe-ends.close
 
 /**
 Returns the exit value of the process which can then be decoded into
