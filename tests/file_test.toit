@@ -37,6 +37,12 @@ main:
   expect (not byte-array)
   open-file.close
 
+  // Closing a file again is harmless, no matter which part was closed first.
+  open-file = file.Stream.for-read nul-device
+  open-file.in.close
+  open-file.close
+  open-file.close
+
   test-contents := "This is the contents of the tæst file"
 
   tmpdir := mkdtemp "/tmp/toit_file_test_"
