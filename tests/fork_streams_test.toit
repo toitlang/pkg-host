@@ -8,18 +8,45 @@ import host.file
 import host.pipe
 import system
 
-/** Tests that a subprocess uses the streams that are given to $pipe.fork. */
-main:
-  if system.platform == system.PLATFORM-WINDOWS: return
+import .utils
 
-  test-pipes
+/** Tests that a subprocess uses the streams that are given to $pipe.fork. */
+main args:
+  toit-exe := args[0]
+  check-toit-exe toit-exe
+
   tmp-dir := directory.mkdtemp "/tmp/fork-streams-test-"
   try:
-    test-files tmp-dir
-    test-used-streams tmp-dir
+    test-files-of-several-children tmp-dir
+    test-standard-streams toit-exe
+    // The other tests need the tools of POSIX systems.
+    if system.platform != system.PLATFORM-WINDOWS:
+      test-pipes
+      test-files tmp-dir
+      test-shared-streams tmp-dir
+      test-used-streams tmp-dir
   finally:
     directory.rmdir --recursive tmp-dir
-  test-standard-streams
+
+echo-command text/string -> List:
+  if system.platform == system.PLATFORM-WINDOWS: return ["cmd", "/c", "echo", text]
+  return ["echo", text]
+
+/** Files stay open, and can be given to several children. */
+test-files-of-several-children tmp-dir/string:
+  path := "$tmp-dir/several"
+  output := file.Stream.for-write path
+  try:
+    ["first", "second"].do: | text/string |
+      command := echo-command text
+      process := pipe.fork command[0] command --stdout=output
+      expect-null process.stdout
+      expect-equals 0 (pipe.exit-code process.wait)
+      output.out.write "parent\n"
+  finally:
+    output.close
+  lines := (file.read-contents path).to-string.trim.split "\n"
+  expect-list-equals ["first", "parent", "second", "parent"] (lines.map: it.trim)
 
 test-pipes:
   to-child := pipe.Stream --parent-to-child
@@ -31,13 +58,18 @@ test-pipes:
   to-child.out.close
   expect-equals "hello" from-child.in.read-all.to-string
   from-child.close
-  process.wait
-  expect-equals 0 process.exit-code
+  expect-equals 0 (pipe.exit-code process.wait)
 
   errors := pipe.Stream --child-to-parent
   process = pipe.fork "sh" ["sh", "-c", "echo problem >&2"] --stderr=errors
   expect-equals "problem\n" errors.in.read-all.to-string
   errors.close
+  process.wait
+
+  third := pipe.Stream --child-to-parent
+  process = pipe.fork "sh" ["sh", "-c", "echo three >&3"] --file-descriptor-3=third
+  expect-equals "three\n" third.in.read-all.to-string
+  third.close
   process.wait
 
 test-files tmp-dir/string:
@@ -48,20 +80,30 @@ test-files tmp-dir/string:
   expect-not-null (catch: pipe.fork "/no-such-program" ["x"] --stdin=input --stdout=output)
   process := pipe.fork "cat" ["cat"] --stdin=input --stdout=output
   process.wait
-  expect-equals "content" (file.read-contents "$tmp-dir/out").to-string
-
-  // The files were closed when the program started. Closing them again must
-  // not close a file that has got the same descriptor in the meantime.
-  others := List 4: file.Stream.for-read "$tmp-dir/in"
+  // They also stay open if it was started.
+  output.out.write "|parent"
   input.close
   output.close
-  others.do:
-    expect-equals "content" it.in.read-all.to-string
-    it.close
+  expect-equals "content|parent" (file.read-contents "$tmp-dir/out").to-string
+
+/** The same stream can be used for stdout and stderr. */
+test-shared-streams tmp-dir/string:
+  command := ["sh", "-c", "echo out; echo err >&2"]
+  shared := pipe.Stream --child-to-parent
+  process := pipe.fork "sh" command --stdout=shared --stderr=shared
+  expect-equals "out\nerr\n" shared.in.read-all.to-string
+  shared.close
+  process.wait
+
+  output := file.Stream.for-write "$tmp-dir/shared"
+  (pipe.fork "sh" command --stdout=output --stderr=output).wait
+  output.close
+  expect-equals "out\nerr\n" (file.read-contents "$tmp-dir/shared").to-string
 
 /**
-Tests that a stream can't be given to a second subprocess.
-Its descriptor was closed, and the number might already be used for something else.
+Tests that a pipe can't be given to a second subprocess.
+The end for the child was closed, and its number might already be used for
+  something else.
 */
 test-used-streams tmp-dir/string:
   from-child := pipe.Stream --child-to-parent
@@ -86,8 +128,15 @@ test-used-streams tmp-dir/string:
   closed.close
   expect-throw "ALREADY_CLOSED": pipe.fork "cat" ["cat"] --stdin=closed
 
-test-standard-streams:
-  process := pipe.fork "true" ["true"] --stdin=pipe.stdin --stdout=pipe.stdout --stderr=pipe.stderr
-  process.wait
-  print "This process can still write to stdout."
-  expect-throw "INVALID_ARGUMENT": pipe.fork "true" ["true"] --stderr=pipe.stdout
+/** The standard streams of a process can be given to its children, and stay open. */
+test-standard-streams toit-exe/string:
+  with-compiled --toit-exe=toit-exe "tests/fork_streams_child.toit": | compiled-path/string |
+    process := pipe.fork --create-stdout --create-stderr compiled-path [compiled-path]
+    output := process.stdout.in.read-all.to-string
+    errors := process.stderr.in.read-all.to-string
+    process.stdout.close
+    process.stderr.close
+    expect-equals 0 (pipe.exit-code process.wait)
+    lines := (output.trim.split "\n").map: it.trim
+    expect-list-equals ["redirected", "same", "still open"] lines
+    expect-equals "" errors
